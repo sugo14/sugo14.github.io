@@ -1,0 +1,233 @@
+---
+curr-page: keychain
+---
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ayman Gani</title>
+    <link rel="stylesheet" href="/css/style.css">
+    <link rel="icon" href="/assets/images/sugo.webp" type="image/webp">
+    <link
+			href="/css/code.css"
+			rel="stylesheet"
+		/>
+    <style>
+#kc { --kc-accent: var(--accent, #f4874b); max-width: 760px; margin: 1.5rem 0; }
+
+#kc .kc-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.5rem; margin-bottom: 1rem; }
+#kc label { display: flex; align-items: center; gap: .5rem; }
+#kc input[type=range] { accent-color: var(--kc-accent); width: 9rem; }
+#kc input[type=file] { font: inherit; color: inherit; }
+
+#kc button,
+#kc input[type=file]::file-selector-button {
+  font: inherit; color: inherit; background: transparent;
+  border: 1px solid currentColor; border-radius: 0;
+  padding: .3rem .8rem; margin-right: .75rem; cursor: pointer;
+}
+#kc button:hover:not(:disabled),
+#kc input[type=file]::file-selector-button:hover {
+  color: var(--kc-accent); border-color: var(--kc-accent);
+}
+#kc button:disabled { opacity: .35; cursor: not-allowed; }
+
+#kc .kc-view { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 1rem; align-items: start; }
+#kc #original:not([src]) { display: none; }  /* hides the broken-image icon */
+#kc #original { width: 100%; height: auto; border: 1px solid #444; }
+#kc #preview { width: 100%; height: auto; aspect-ratio: 250 / 122; image-rendering: pixelated; border: 1px solid #444; background: #fff; }
+
+#kc .kc-actions { margin-top: 1rem; display: flex; flex-wrap: wrap; gap: .5rem 0; }
+#kc #status { min-height: 1.5em; margin-top: .75rem; color: var(--kc-accent); }
+#kc #status:not(:empty)::before { content: "> "; }
+#kc input[type=checkbox] { accent-color: var(--kc-accent); }
+    </style>
+</head>
+<body>
+    <div id="terminal-parent">
+        <div id="terminal">
+            <span id="char-measure">0</span>
+            <div id="header">
+                <p><span class="machine">
+                    <br>
+                    user@agani-me</span>:<span class="dir">/</span>$ keychain-uploader
+                    <br><br>
+                </p>
+
+                <p class="ascii-title line">Keychain Uploader</p>
+
+                <div id="kc">
+  <div class="kc-controls">
+    <input type="file" id="file" accept="image/*">
+    <label>contrast <input type="range" id="contrast" min="0.5" max="2" step="0.05" value="1"></label>
+    <label>brightness <input type="range" id="brightness" min="-100" max="100" value="0"></label>
+    <label><input type="checkbox" id="dither" checked> dither</label>
+  </div>
+
+  <div class="kc-view">
+    <img id="original" alt="original">
+    <canvas id="preview" width="250" height="122"></canvas>
+  </div>
+
+  <div class="kc-actions">
+    <button id="connect">connect keychain</button>
+    <button id="send" disabled>send to keychain</button>
+    <button id="download">download .bin (debug)</button>
+  </div>
+  <p id="status"></p>
+</div>
+
+            </div>
+        </div>
+    </div>
+
+    <script type="module" src="/scripts/asciiFont.js"></script>
+    <script type="module" src="/scripts/gridString.js"></script>
+    <script type="module" src="/scripts/script.js"></script>
+    <script type="module" src="/scripts/sugo.js"></script>
+    <script>
+const W = 250, H = 122;
+const img = document.getElementById('original');
+const preview = document.getElementById('preview');
+const pctx = preview.getContext('2d');
+
+// hidden canvas that holds the resized image
+const work = document.createElement('canvas');
+work.width = W; work.height = H;
+const wctx = work.getContext('2d', { willReadFrequently: true });
+
+let bits = null; // Uint8Array(W*H), 1 = white, 0 = black
+
+document.getElementById('file').onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  img.src = URL.createObjectURL(f);
+};
+img.onload = render;
+document.getElementById('contrast').oninput = render;
+document.getElementById('brightness').oninput = render;
+
+function render() {
+  if (!img.complete || !img.naturalWidth) return;
+
+  wctx.fillStyle = '#fff';
+  wctx.fillRect(0, 0, W, H);
+  const s = Math.max(W / img.naturalWidth, H / img.naturalHeight);
+  const sw = W / s, sh = H / s;
+
+  const useDither = document.getElementById('dither').checked;
+  wctx.imageSmoothingEnabled = useDither;   // off = nearest-neighbour, crisp pixels
+  wctx.drawImage(img, (img.naturalWidth - sw) / 2, (img.naturalHeight - sh) / 2, sw, sh, 0, 0, W, H);
+
+  const px = wctx.getImageData(0, 0, W, H).data;
+  const grey = new Float32Array(W * H);
+  const c = parseFloat(document.getElementById('contrast').value);
+  const b = parseFloat(document.getElementById('brightness').value);
+  for (let i = 0; i < W * H; i++) {
+    const l = 0.299 * px[i*4] + 0.587 * px[i*4+1] + 0.114 * px[i*4+2];
+    grey[i] = Math.min(255, Math.max(0, (l - 128) * c + 128 + b));
+  }
+
+  bits = bits = useDither ? dither(grey, W, H) : threshold(grey, W, H);
+
+  const out = pctx.createImageData(W, H);
+  for (let i = 0; i < W * H; i++) {
+    const v = bits[i] ? 255 : 0;
+    out.data[i*4] = out.data[i*4+1] = out.data[i*4+2] = v;
+    out.data[i*4+3] = 255;
+  }
+  pctx.putImageData(out, 0, 0);
+}
+
+function dither(grey, w, h) {
+    let bits = new Uint8Array(w * h);
+    let matrix = new Uint8Array([
+        0,  8,  2,  10,
+        12, 4,  14, 6,
+        3,  11, 1,  9,
+        15, 7,  13, 5
+    ]);
+    for (let x = 0; x < w; x++) {
+        for (let y = 0; y < h; y++) {
+            let greyVal = grey[y * w + x];
+            let matrixVal = (matrix[(y % 4) * 4 + (x % 4)] + 0.5) / 16 * 255;
+            if (greyVal > matrixVal) { bits[y * w + x] = 1; }
+        }
+    }
+    return bits;
+}
+
+function threshold(grey, w, h) {
+  const bits = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) bits[i] = grey[i] > 128 ? 1 : 0;
+  return bits;
+}
+
+function pack(bits, w, h) {
+  const stride = Math.ceil(w / 8); // 32 for w = 250
+  const out = new Uint8Array(stride * h).fill(0xFF); // all white, padding too
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!bits[y * w + x]) out[y * stride + (x >> 3)] &= ~(0x80 >> (x & 7));
+    }
+  }
+  return out;
+}
+
+document.getElementById('download').onclick = () => {
+  if (!bits) return;
+  const blob = new Blob([pack(bits, W, H)], { type: 'application/octet-stream' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'image.bin';
+  a.click();
+};
+
+const status = document.getElementById('status');
+const connectBtn = document.getElementById('connect');
+const sendBtn = document.getElementById('send');
+let port = null, writer = null;
+
+if (!('serial' in navigator)) {
+  status.textContent = 'Web Serial needs Chrome or Edge on a computer.';
+  connectBtn.disabled = true;
+}
+
+connectBtn.onclick = async () => {
+  try {
+    if (writer) { writer.releaseLock(); writer = null; }
+    if (port) { await port.close(); port = null; }
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    writer = port.writable.getWriter();
+    sendBtn.disabled = false;
+    status.textContent = 'Connected.';
+  } catch (e) {
+    port = null; writer = null;
+    sendBtn.disabled = true;
+    status.textContent = 'Could not connect: ' + e.message;
+  }
+};
+
+sendBtn.onclick = async () => {
+  if (!bits) { status.textContent = 'Pick an image first.'; return; }
+  if (!writer) { status.textContent = 'Connect first.'; return; }
+  try {
+    const bytes = pack(bits, W, H);
+    const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    const msg = new TextEncoder().encode('IMG:' + hex + '\n');
+    for (let i = 0; i < msg.length; i += 512) await writer.write(msg.slice(i, i + 512));
+    status.textContent = 'Sent. Wait for the screen to stop flashing before unplugging.';
+  } catch (e) {
+    status.textContent = 'Send failed: ' + e.message;
+  }
+};
+
+document.getElementById('dither').onchange = render;
+</script>
+</script>
+</body>
+</html>
+
